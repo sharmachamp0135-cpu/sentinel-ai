@@ -7,7 +7,7 @@
 * **Active Step:** System Integration Finished (Feature Complete)
 
 ## Last Completed Action
-* **[feat(integration)]** — Updated `backend/simulator.py` to use `requests.post()` in an infinite loop (`itertools.cycle`), added error handling for backend outages, and implemented 1-second throttling. The simulated data stream is now sent live to the FastAPI prediction endpoint.
+* **[perf(dashboard)]** — UI Performance & Stability Patch applied to `frontend/app.py`: (1) `MAX_VISIBLE_ALERTS=30` constant defined, (2) alert table capped to 30 rows with fixed `height=350` to prevent full React DOM repaint every 2s, (3) `isolation:isolate` + `pointer-events:none!important` added to JS CSS block, (4) `text-shadow` injected for legibility over WebGL smoke, (5) shader opacity reduced from 0.30 → 0.25, (6) `pixelRatio` conditional on `devicePixelRatio>1` instead of fixed 0.75.
 
 ## Current Blocker / Roadblock (If Any)
 * ⚠️ **Shell environment does not execute commands.** Git commits must be run manually by user.
