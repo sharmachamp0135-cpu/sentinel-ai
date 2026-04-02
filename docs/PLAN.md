@@ -43,7 +43,7 @@
 **Goal:** Build the Streamlit interface that visualizes the backend's threat analysis.
 **Status:** ✅ Complete
 
-- [x] **3.1 Frontend Setup:** Create `frontend/app.py`. Set the Streamlit page layout to "wide" mode with a dark theme.
+- [x] **3.1 Frontend Setup:** Create `frontend/app.py`. Set the Streamlit page layout to "wide" mode with a High-Performance Cyber-Noir static dark theme (Pivoted away from Three.js for zero latency).
 - [x] **3.2 API Polling Logic:** Write a function to fetch the latest analyzed flows from the backend.
 - [x] **3.3 The "Pulse" Chart:** Plotly line chart showing traffic volume per class over flow sequence. `template=plotly_dark`, transparent background, `#B19EEF` primary colour.
 - [x] **3.4 Threat Distribution Donut:** Plotly donut chart showing % breakdown of all 5 classes. Normal in muted blue-grey, 4 attack types in high-saturation purple/magenta.

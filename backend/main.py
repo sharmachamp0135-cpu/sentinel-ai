@@ -16,8 +16,11 @@ RULES compliance:
   - All errors are caught and returned as structured HTTP responses — RULES.md §4.1.
 """
 
+import json
 import logging
+import sqlite3
 import sys
+import requests
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -32,6 +35,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from xgboost import XGBClassifier
 from sklearn.preprocessing import LabelEncoder, StandardScaler
+
+# Phase 7: Automated Alerting Module
+from backend.alerts import send_critical_alert
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +66,16 @@ NORMAL_CLASS: str = "Normal"
 
 # Maximum number of processed flows to retain in memory for dashboard access.
 MAX_LOG_SIZE: int = 1000
+
+# Cache for GeoIP lookups to avoid rate limiting and redundant API calls.
+GEO_IP_CACHE: Dict[str, Dict[str, str]] = {}
+
+# Path to the IP blacklist file.
+BLACKLIST_PATH: Path = Path(__file__).parent.parent / "data" / "blacklist.json"
+
+# Phase 8: Database Path
+DB_PATH: Path = Path(__file__).parent.parent / "data" / "sentinel.db"
+FEEDBACK_CSV_PATH: Path = Path(__file__).parent.parent / "data" / "feedback_loop.csv"
 
 # Feature names in the EXACT order the StandardScaler was fitted on.
 # This must align with FEATURE_COLUMNS in train_model.py.
@@ -131,6 +147,7 @@ class PredictRequest(BaseModel):
     dest_port: int = Field(..., description="Destination port number.")
     protocol: str = Field(..., description="Network protocol (e.g., TCP, UDP).")
     features: NetworkFeatures = Field(..., description="The 13 behavioural ML feature inputs.")
+    enable_webhook: bool = Field(False, description="Whether to send critical alerts via webhook.")
 
 
 class ThreatAnalysis(BaseModel):
@@ -151,6 +168,8 @@ class ThreatAnalysis(BaseModel):
     top_shap_features: Dict[str, float] = Field(
         ..., description="Top-3 features by absolute SHAP value and their contribution scores."
     )
+    origin_country: Optional[str] = Field(None, description="Country name of the source IP.")
+    origin_flag: Optional[str] = Field(None, description="Emoji flag of the country.")
 
 
 class PredictResponse(BaseModel):
@@ -165,9 +184,66 @@ class PredictResponse(BaseModel):
     timestamp: str = Field(..., description="UTC timestamp of when the prediction was made.")
 
 
+class BlockIPRequest(BaseModel):
+    """
+    Request payload for POST /api/v1/block.
+    """
+    ip_address: str = Field(..., description="IPv4 address to add to the blacklist.")
+
+
+class BlockIPResponse(BaseModel):
+    """
+    Response payload for POST /api/v1/block.
+    """
+    status: str
+    message: str
+    blacklisted_ip: str
+    timestamp: str
+
+
+class UnblockIPRequest(BaseModel):
+    """
+    Request payload for POST /api/v1/unblock.
+    """
+    ip_address: str = Field(..., description="IPv4 address to remove from the blacklist.")
+
+
 # ---------------------------------------------------------------------------
 # Startup / Shutdown — Step 2.4 (load models once into MODULE_REGISTRY)
 # ---------------------------------------------------------------------------
+
+
+def init_db():
+    """Initializes the SQLite database for Phase 8."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    
+    # Create tables for logs and blacklist
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS threat_logs (
+            flow_id TEXT PRIMARY KEY,
+            timestamp TEXT,
+            src_ip TEXT,
+            dest_ip TEXT,
+            protocol TEXT,
+            prediction_class TEXT,
+            confidence_score REAL,
+            is_threat INTEGER,
+            top_shap_features TEXT,
+            origin_country TEXT,
+            origin_flag TEXT,
+            status TEXT DEFAULT 'pending' -- pending, validated, false_positive
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS blacklist (
+            ip_address TEXT PRIMARY KEY,
+            added_at TEXT
+        )
+    """)
+    conn.commit()
+    conn.close()
 
 
 @asynccontextmanager
@@ -180,6 +256,9 @@ async def lifespan(app: FastAPI):
     (RULES.md §4.2 — Graceful Degradation: no silent startup failures).
     """
     logger.info("=== Sentinel AI Backend — Startup ===")
+    
+    # Ensure database is initialized
+    init_db()
 
     for path, key in [
         (MODEL_PATH, "model"),
@@ -328,6 +407,41 @@ def compute_shap_top3(
     return top_shap_features
 
 
+def get_geoip_data(ip: str) -> Tuple[str, str]:
+    """
+    Fetch GeoIP data from ip-api.com.
+    Results are cached to GEO_IP_CACHE to prevent rate-limiting and overhead.
+    """
+    if ip.startswith("192.168.") or ip.startswith("10.") or ip.startswith("127."):
+        return "Internal LAN", "🏠"
+
+    if ip in GEO_IP_CACHE:
+        return GEO_IP_CACHE[ip]["country"], GEO_IP_CACHE[ip]["flag"]
+
+    try:
+        # Note: ip-api.com returns json with 'country' and 'countryCode'
+        response = requests.get(f"http://ip-api.com/json/{ip}", timeout=2)
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("status") == "success":
+                country = data.get("country", "Unknown")
+                code = data.get("countryCode", "")
+                
+                # Simple crude map for some common flags
+                flag_map = {
+                    "US": "🇺🇸", "IN": "🇮🇳", "GB": "🇬🇧", "CA": "🇨🇦", "DE": "🇩🇪",
+                    "RU": "🇷🇺", "CN": "🇨🇳", "JP": "🇯🇵", "BR": "🇧🇷", "FR": "🇫🇷",
+                }
+                flag = flag_map.get(code, "🌍")
+                
+                GEO_IP_CACHE[ip] = {"country": country, "flag": flag}
+                return country, flag
+    except Exception as e:
+        logger.error(f"GeoIP Lookup failed for {ip}: {e}")
+
+    return "Unknown", "❓"
+
+
 # ---------------------------------------------------------------------------
 # Routes — Steps 2.6 & 2.7
 # ---------------------------------------------------------------------------
@@ -378,12 +492,17 @@ async def predict(request_body: PredictRequest) -> PredictResponse:
             explainer, X_scaled, predicted_class_idx
         )
 
+        # --- Phase 6: GeoIP Context ---
+        country, flag = get_geoip_data(request_body.src_ip)
+
         # --- Assemble response ---
         analysis = ThreatAnalysis(
             prediction_class=prediction_class,
             confidence_score=round(confidence_score, 6),
             is_threat=is_threat,
             top_shap_features=top_shap_features,
+            origin_country=country,
+            origin_flag=flag,
         )
 
         response = PredictResponse(
@@ -393,12 +512,46 @@ async def predict(request_body: PredictRequest) -> PredictResponse:
             timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
 
+        # --- Phase 7: Automated Alerting Trigger ---
+        if request_body.enable_webhook and is_threat and confidence_score > 0.95:
+            # Preparing lightweight payload for the alerting module
+            alert_payload = {
+                "prediction_class": prediction_class,
+                "origin_country": country,
+                "origin_flag": flag,
+                "confidence_score": confidence_score,
+                "src_ip": request_body.src_ip
+            }
+            send_critical_alert(alert_payload)
+
         # Append to rolling in-memory log for dashboard consumption.
         log_entry: Dict = response.model_dump()
         log_entry["src_ip"] = request_body.src_ip
         log_entry["dest_ip"] = request_body.dest_ip
         log_entry["protocol"] = request_body.protocol
         threat_log.append(log_entry)
+
+        # --- Phase 8: SQLite Persistence ---
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR REPLACE INTO threat_logs 
+                (flow_id, timestamp, src_ip, dest_ip, protocol, prediction_class, confidence_score, is_threat, top_shap_features, origin_country, origin_flag)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                response.flow_id,
+                response.timestamp,
+                request_body.src_ip,
+                request_body.dest_ip,
+                request_body.protocol,
+                prediction_class,
+                confidence_score,
+                1 if is_threat else 0,
+                json.dumps(top_shap_features),
+                country,
+                flag
+            ))
+            conn.commit()
 
         if is_threat:
             logger.warning(
@@ -465,3 +618,218 @@ async def health_check() -> Dict:
         "loaded_artefacts": loaded_keys,
         "flow_log_size": len(threat_log),
     }
+
+
+@app.post(
+    "/api/v1/block",
+    response_model=BlockIPResponse,
+    summary="Add an IP address to the active defense blacklist.",
+    tags=["Prevention"],
+)
+async def block_ip(request: BlockIPRequest) -> BlockIPResponse:
+    """
+    POST /api/v1/block
+
+    Appends the specified IPv4 address to data/blacklist.json if not already present.
+    Creates the directory and file if they do not exist.
+
+    Args:
+        request: BlockIPRequest containing the ip_address.
+
+    Returns:
+        BlockIPResponse confirming the blocking status.
+    """
+    ip = request.ip_address
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        # Load existing blacklist
+        if BLACKLIST_PATH.exists():
+            with open(BLACKLIST_PATH, "r") as f:
+                blacklist = json.load(f)
+        else:
+            BLACKLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+            blacklist = []
+
+        # SQLite update (Sync with existing json for backward compatibility during migration)
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            cursor.execute("INSERT OR IGNORE INTO blacklist (ip_address, added_at) VALUES (?, ?)", (ip, timestamp))
+            conn.commit()
+
+        # Update and save
+        if ip not in blacklist:
+            blacklist.append(ip)
+            with open(BLACKLIST_PATH, "w") as f:
+                json.dump(blacklist, f, indent=4)
+            
+            logger.info("IP BLOCKED | active_defense=%s | timestamp=%s", ip, timestamp)
+            return BlockIPResponse(
+                status="success",
+                message=f"IP {ip} has been successfully added to the active defense blacklist.",
+                blacklisted_ip=ip,
+                timestamp=timestamp,
+            )
+        else:
+            return BlockIPResponse(
+                status="success",
+                message=f"IP {ip} is already on the blacklist.",
+                blacklisted_ip=ip,
+                timestamp=timestamp,
+            )
+
+    except Exception as exc:
+        logger.error("Blacklist update failed for ip=%s: %s", ip, exc)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to update blacklist: {str(exc)}",
+        )
+
+
+@app.post(
+    "/api/v1/unblock",
+    summary="Remove an IP address from the active defense blacklist.",
+    tags=["Prevention"],
+)
+async def unblock_ip(request: UnblockIPRequest) -> Dict:
+    """
+    POST /api/v1/unblock
+    Removes the specified IPv4 address from data/blacklist.json if present.
+    """
+    ip = request.ip_address
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        # SQLite Removal
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM blacklist WHERE ip_address = ?", (ip,))
+            conn.commit()
+
+        if BLACKLIST_PATH.exists():
+            with open(BLACKLIST_PATH, "r") as f:
+                blacklist = json.load(f)
+            
+            if ip in blacklist:
+                blacklist.remove(ip)
+                with open(BLACKLIST_PATH, "w") as f:
+                    json.dump(blacklist, f, indent=4)
+                
+                logger.info("IP UNBLOCKED | active_defense=%s | timestamp=%s", ip, timestamp)
+                return {
+                    "status": "success",
+                    "message": f"IP {ip} has been removed from the blacklist.",
+                    "timestamp": timestamp
+                }
+            
+        return {
+            "status": "success",
+            "message": f"IP {ip} was not in the blacklist.",
+            "timestamp": timestamp
+        }
+
+    except Exception as exc:
+        logger.error("Blacklist update failed for unblock ip=%s: %s", ip, exc)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to update blacklist: {str(exc)}",
+        )
+
+
+@app.get(
+    "/api/v1/blacklist",
+    summary="Retrieve the current list of blocked IPs.",
+    tags=["Prevention"],
+)
+async def get_blacklist() -> List[str]:
+    """
+    GET /api/v1/blacklist
+    Returns the current list of blacklisted IPs from SQLite.
+    """
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT ip_address FROM blacklist")
+            return [row[0] for row in cursor.fetchall()]
+    except Exception as e:
+        logger.error(f"Failed to read blacklist: {e}")
+        return []
+
+
+class TriageRequest(BaseModel):
+    flow_id: str
+    action: str # validate, false_positive
+
+
+@app.post(
+    "/api/v1/triage",
+    summary="Update threat status (Validate/False Positive) for Phase 8.",
+    tags=["Operational Excellence"],
+)
+async def triage_threat(request: TriageRequest) -> Dict:
+    """
+    POST /api/v1/triage
+    Updates the status of a threat in the database and logs feedback.
+    """
+    try:
+        status_map = {"validate": "validated", "false_positive": "false_positive"}
+        new_status = status_map.get(request.action)
+        
+        if not new_status:
+            raise HTTPException(status_code=400, detail="Invalid action")
+
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.cursor()
+            
+            # Get the log details for the feedback CSV if it's a false positive
+            if new_status == "false_positive":
+                cursor.execute("SELECT * FROM threat_logs WHERE flow_id = ?", (request.flow_id,))
+                row = cursor.fetchone()
+                if row:
+                    # Save to feedback loop CSV for retraining
+                    file_exists = FEEDBACK_CSV_PATH.exists()
+                    with open(FEEDBACK_CSV_PATH, "a", newline="") as f:
+                        import csv
+                        writer = csv.writer(f)
+                        if not file_exists:
+                            writer.writerow(["flow_id", "timestamp", "prediction_class", "confidence_score", "is_false_positive"])
+                        writer.writerow([row[0], row[1], row[5], row[6], 1])
+
+            cursor.execute("UPDATE threat_logs SET status = ? WHERE flow_id = ?", (new_status, request.flow_id))
+            conn.commit()
+
+        return {"status": "success", "message": f"Threat {request.flow_id} triaged as {new_status}."}
+    except Exception as e:
+        logger.error(f"Triage failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get(
+    "/api/v1/report",
+    summary="Export blocked attacks CSV for the last 24 hours.",
+    tags=["Operational Excellence"],
+)
+async def get_report() -> Any:
+    """Generates a CSV report of recent blocked threats."""
+    import pandas as pd
+    from fastapi.responses import StreamingResponse
+    import io
+
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            query = "SELECT * FROM threat_logs WHERE is_threat = 1 AND status != 'false_positive'"
+            df = pd.read_sql_query(query, conn)
+        
+        stream = io.StringIO()
+        df.to_csv(stream, index=False)
+        
+        response = StreamingResponse(
+            iter([stream.getvalue()]),
+            media_type="text/csv"
+        )
+        response.initiate_headers()
+        response.headers["Content-Disposition"] = "attachment; filename=sentinel_forensic_report.csv"
+        return response
+    except Exception as e:
+        logger.error(f"Report generation failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

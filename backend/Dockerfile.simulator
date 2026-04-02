@@ -1,0 +1,25 @@
+# Dockerfile (Simulator)
+FROM python:3.9-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements and install
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy simulator code and data
+COPY backend/simulator.py ./backend/
+COPY data/ ./data/
+
+# Environment variables
+ENV PYTHONPATH=/app
+ENV SIMULATOR_ENDPOINT=http://backend:8000/api/v1/predict
+ENV SIMULATOR_BLACKLIST_URL=http://backend:8000/api/v1/blacklist
+
+# Run Simulator
+CMD ["python", "backend/simulator.py"]

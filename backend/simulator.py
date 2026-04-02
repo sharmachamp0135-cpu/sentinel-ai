@@ -25,6 +25,9 @@ import requests
 # Absolute path to the dataset, resolved relative to this file's location.
 DATA_PATH: Path = Path(__file__).parent.parent / "data" / "traffic_data.csv"
 
+# Absolute path to the IP blacklist file.
+BLACKLIST_PATH: Path = Path(__file__).parent.parent / "data" / "blacklist.json"
+
 # Protocols to randomly assign to each simulated flow.
 PROTOCOLS: list[str] = ["TCP", "UDP", "ICMP"]
 
@@ -117,6 +120,26 @@ class TrafficSimulator:
 
         return df
 
+    def _is_ip_blacklisted(self, ip: str) -> bool:
+        """
+        Check if an IP address is present in the local blacklist.json file.
+
+        Returns:
+            True if the IP is blacklisted, else False.
+        """
+        try:
+            if not BLACKLIST_PATH.exists():
+                return False
+            
+            with open(BLACKLIST_PATH, "r") as f:
+                blacklist = json.load(f)
+                return ip in blacklist
+        except Exception as e:
+            # Failure to read blacklist should not crash the simulator.
+            # Default to not blacklisting on error.
+            print(f"[ERROR] Failed to read blacklist: {e}")
+            return False
+
     def _generate_mock_network_metadata(self) -> dict:
         """
         Generate randomised network wrapper metadata to satisfy the API contract.
@@ -170,6 +193,10 @@ class TrafficSimulator:
         Combines the mock network metadata with the mapped feature values to
         produce a dict that exactly matches the API contract in ARCHITECTURE.md.
 
+        In Phase 7, this payload includes an "enable_webhook" flag that the 
+        simulator reads from the environment or a local flag (hardcoded to True 
+        for evaluation).
+
         Args:
             row: A single row from the pandas DataFrame.
 
@@ -180,7 +207,8 @@ class TrafficSimulator:
         features: dict = self._map_row_to_features(row)
 
         # Merge metadata (top-level fields) with the nested features dict.
-        payload: dict = {**metadata, "features": features}
+        # enable_webhook=True by default for simulator traffic in Phase 7.
+        payload: dict = {**metadata, "features": features, "enable_webhook": True}
         return payload
 
     # ------------------------------------------------------------------
@@ -232,6 +260,12 @@ if __name__ == "__main__":
     generator = simulator.stream_payloads()
 
     for payload in generator:
+        # Step 5: Check if the source IP is blacklisted before sending to the API.
+        if simulator._is_ip_blacklisted(payload['src_ip']):
+            print(f"[DROP] Blacklisted IP detected: {payload['src_ip']}. Flow {payload['flow_id']} dropped.")
+            time.sleep(1) # Still throttle to maintain flow cadence.
+            continue
+
         try:
             response = requests.post(API_URL, json=payload, timeout=2)
             if response.status_code == 200:

@@ -16,7 +16,6 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -24,398 +23,19 @@ import streamlit.components.v1 as components
 
 BACKEND_URL: str = "http://localhost:8000"
 LOGS_ENDPOINT: str = f"{BACKEND_URL}/api/v1/logs"
+BLOCK_ENDPOINT: str = f"{BACKEND_URL}/api/v1/block"
+UNBLOCK_ENDPOINT: str = f"{BACKEND_URL}/api/v1/unblock"
+BLACKLIST_ENDPOINT: str = f"{BACKEND_URL}/api/v1/blacklist"
+TRIAGE_ENDPOINT: str = f"{BACKEND_URL}/api/v1/triage"
+REPORT_ENDPOINT: str = f"{BACKEND_URL}/api/v1/report"
 HEALTH_ENDPOINT: str = f"{BACKEND_URL}/health"
 
 # How often the @st.fragment polls the backend (seconds).
-# Only the fragment subtree re-renders — the GhostCursor and header stay static.
 FRAGMENT_REFRESH_SECONDS: int = 2
-
-# Alias kept for any UI display references (e.g. render_metric_row label).
 REFRESH_INTERVAL_SECONDS: int = FRAGMENT_REFRESH_SECONDS
 
 # Maximum number of threat rows rendered in the live feed table.
-# Capping the DOM prevents React from re-painting 1,000 rows every 2 seconds.
 MAX_VISIBLE_ALERTS: int = 30
-
-# GhostCursor visual settings — ported from the React component props.
-GHOST_CURSOR_COLOR: str = "#B19EEF"
-GHOST_TRAIL_LENGTH: int = 20
-GHOST_INERTIA: float = 0.4
-GHOST_BLOOM_STRENGTH: float = 0.5
-GHOST_BLOOM_RADIUS: float = 0.7
-GHOST_BLOOM_THRESHOLD: float = 0.0
-GHOST_GRAIN_INTENSITY: float = 0.05
-GHOST_BRIGHTNESS: float = 1.2
-GHOST_FADE_DELAY_MS: int = 200
-GHOST_FADE_DURATION_MS: int = 1000
-
-
-# ---------------------------------------------------------------------------
-# Ghost Cursor Injection — Step 3.1.b
-# ---------------------------------------------------------------------------
-
-def inject_ghost_cursor() -> None:
-    """
-    Inject the Three.js GhostCursor effect into the parent Streamlit page.
-
-    Since Streamlit component iframes share the same origin as the app
-    (localhost:8501), the injected script can access window.parent.document
-    to mount a fixed canvas overlay covering the full Streamlit viewport.
-
-    The shader logic is a direct port of the React GhostCursor component's
-    fragment shader, preserving the fbm noise-based fluid trail with
-    bloom post-processing and film grain.
-
-    Uses CDN-hosted Three.js (v0.160) via ES module importmap —
-    no local bundling required.
-    """
-    # Build the Three.js cursor HTML block with inline configuration values.
-    cursor_html: str = f"""
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <!-- ES Module importmap: loads Three.js and post-processing from CDN -->
-  <script type="importmap">
-  {{
-    "imports": {{
-      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-    }}
-  }}
-  </script>
-</head>
-<body style="margin:0;overflow:hidden;background:transparent;">
-<script type="module">
-import * as THREE from 'three';
-import {{ EffectComposer }} from 'three/addons/postprocessing/EffectComposer.js';
-import {{ RenderPass }}      from 'three/addons/postprocessing/RenderPass.js';
-import {{ UnrealBloomPass }} from 'three/addons/postprocessing/UnrealBloomPass.js';
-import {{ ShaderPass }}      from 'three/addons/postprocessing/ShaderPass.js';
-
-// ─── Configuration (injected from Python constants) ─────────────────────────
-const CFG = {{
-  color:           '{GHOST_CURSOR_COLOR}',
-  trailLength:     {GHOST_TRAIL_LENGTH},
-  inertia:         {GHOST_INERTIA},
-  bloomStrength:   {GHOST_BLOOM_STRENGTH},
-  bloomRadius:     {GHOST_BLOOM_RADIUS},
-  bloomThreshold:  {GHOST_BLOOM_THRESHOLD},
-  grainIntensity:  {GHOST_GRAIN_INTENSITY},
-  brightness:      {GHOST_BRIGHTNESS},
-  fadeDelayMs:     {GHOST_FADE_DELAY_MS},
-  fadeDurationMs:  {GHOST_FADE_DURATION_MS},
-}};
-
-// ─── Mount canvas on parent Streamlit page (same-origin: localhost:8501) ────
-const parentDoc = window.parent.document;
-const parentWin = window.parent;
-
-// Remove any previous canvas from a hot-reload cycle.
-const existing = parentDoc.getElementById('sentinel-ghost-canvas');
-if (existing) existing.remove();
-
-const canvas = parentDoc.createElement('canvas');
-canvas.id = 'sentinel-ghost-canvas';
-canvas.style.cssText = [
-  'position:fixed', 'top:0', 'left:0', 'width:100%', 'height:100%',
-  'pointer-events:none', 'z-index:-100', 'mix-blend-mode:screen',
-  'display:block'
-].join(';');
-parentDoc.body.appendChild(canvas);
-
-// Inject parent CSS: make all Streamlit layers transparent so the canvas
-// at z-index:-100 shows through. Dark base is anchored to <html> only.
-// z-index:1 on stApp containers puts all content above the canvas.
-// will-change + isolation prevent Chrome from re-compositing on fragment ticks (blink fix).
-if (!parentDoc.getElementById('sentinel-ghost-style')) {{
-  const ghostStyle = parentDoc.createElement('style');
-  ghostStyle.id = 'sentinel-ghost-style';
-  ghostStyle.textContent = [
-    /* Dark base: only <html> holds the background colour */
-    'html {{ background-color: #0A0A0F !important; }}',
-    'body {{ background: transparent !important; }}',
-
-    /* Full transparency chain — every Streamlit layer must be clear */
-    '.stApp {{ background: transparent !important; z-index: 1 !important; position: relative !important; }}',
-    '.main {{ background: transparent !important; }}',
-    '.stAppViewContainer {{ background: transparent !important; z-index: 1 !important; position: relative !important; }}',
-    '.stMain {{ background: transparent !important; z-index: 1 !important; position: relative !important; }}',
-    '.stMainBlockContainer {{ background: transparent !important; z-index: 1 !important; position: relative !important; }}',
-    '[data-testid="stHeader"] {{ background: transparent !important; }}',
-    '[data-testid="stAppViewBlockContainer"] {{ background: transparent !important; z-index: 1 !important; position: relative !important; }}',
-    '[data-testid="stAppViewContainer"] {{ background: transparent !important; z-index: 1 !important; position: relative !important; }}',
-
-    /* Isolation: each container forms its own stacking context so it composites */
-    /* independently of the canvas layer — prevents cross-layer repaint blink.   */
-    '.stApp, .stAppViewContainer, .stMain, .stMainBlockContainer {{ isolation: isolate; }}',
-
-    /* Canvas must NEVER intercept pointer events — belt-and-suspenders. */
-    '#sentinel-ghost-canvas {{ pointer-events: none !important; }}',
-  ].join(' ');
-  parentDoc.head.appendChild(ghostStyle);
-}}
-
-// ─── Three.js Setup ──────────────────────────────────────────────────────────
-const renderer = new THREE.WebGLRenderer({{
-  canvas,
-  antialias: false,
-  alpha: true,
-  premultipliedAlpha: false,
-  depth: false,
-  stencil: false,
-}});
-renderer.setClearColor(0x000000, 0);
-
-const scene    = new THREE.Scene();
-const camera   = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-const geometry = new THREE.PlaneGeometry(2, 2);
-
-// ─── Shaders ─────────────────────────────────────────────────────────────────
-const MAX_TRAIL = Math.max(1, CFG.trailLength);
-
-const vertexShader = `
-  varying vec2 vUv;
-  void main() {{
-    vUv = uv;
-    gl_Position = vec4(position, 1.0);
-  }}
-`;
-
-const fragmentShader = `
-  #define MAX_TRAIL_LENGTH ${{MAX_TRAIL}}
-
-  uniform float iTime;
-  uniform vec3  iResolution;
-  uniform vec2  iMouse;
-  uniform vec2  iPrevMouse[MAX_TRAIL_LENGTH];
-  uniform float iOpacity;
-  uniform float iScale;
-  uniform vec3  iBaseColor;
-  uniform float iBrightness;
-
-  varying vec2 vUv;
-
-  float hash(vec2 p) {{
-    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-  }}
-
-  float noise(vec2 p) {{
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-      f.y
-    );
-  }}
-
-  float fbm(vec2 p) {{
-    float v = 0.0, a = 0.5;
-    mat2 m = mat2(cos(0.5), sin(0.5), -sin(0.5), cos(0.5));
-    // 2 octaves instead of 5 — 60% fewer texture lookups per pixel.
-    // Still produces convincing smoke; full 5-octave version causes GPU lag.
-    for (int i = 0; i < 2; i++) {{
-      v += a * noise(p); p = m * p * 2.0; a *= 0.5;
-    }}
-    return v;
-  }}
-
-  vec4 blob(vec2 p, vec2 centre, float intensity, float activity) {{
-    vec2 q = vec2(fbm(p * iScale + iTime * 0.1),
-                  fbm(p * iScale + vec2(5.2, 1.3) + iTime * 0.1));
-    vec2 r = vec2(fbm(p * iScale + q * 1.5 + iTime * 0.15),
-                  fbm(p * iScale + q * 1.5 + vec2(8.3, 2.8) + iTime * 0.15));
-    float smoke     = fbm(p * iScale + r * 0.8);
-    float radius    = 0.5 + 0.3 * (1.0 / iScale);
-    float distFact  = 1.0 - smoothstep(0.0, radius * activity, length(p - centre));
-    float alpha     = pow(smoke, 2.5) * distFact;
-    vec3  c1        = mix(iBaseColor, vec3(1.0), 0.15);
-    vec3  c2        = mix(iBaseColor, vec3(0.8, 0.9, 1.0), 0.25);
-    vec3  color     = mix(c1, c2, sin(iTime * 0.5) * 0.5 + 0.5);
-    return vec4(color * alpha * intensity, alpha * intensity);
-  }}
-
-  void main() {{
-    vec2 aspect = vec2(iResolution.x / iResolution.y, 1.0);
-    vec2 uv     = (gl_FragCoord.xy / iResolution.xy * 2.0 - 1.0) * aspect;
-    vec2 mouse  = (iMouse * 2.0 - 1.0) * aspect;
-
-    vec3  colorAcc = vec3(0.0);
-    float alphaAcc = 0.0;
-
-    vec4 b = blob(uv, mouse, 1.0, iOpacity);
-    colorAcc += b.rgb; alphaAcc += b.a;
-
-    for (int i = 0; i < MAX_TRAIL_LENGTH; i++) {{
-      vec2  pm = (iPrevMouse[i] * 2.0 - 1.0) * aspect;
-      float t  = pow(1.0 - float(i) / float(MAX_TRAIL_LENGTH), 2.0);
-      if (t > 0.01) {{
-        vec4 bt = blob(uv, pm, t * 0.8, iOpacity);
-        colorAcc += bt.rgb; alphaAcc += bt.a;
-      }}
-    }}
-
-    colorAcc  *= iBrightness;
-    float a    = clamp(alphaAcc * iOpacity, 0.0, 1.0);
-    // Dimmed to 0.25 — atmospheric glow that never washes out UI text.
-    gl_FragColor = vec4(colorAcc, a) * 0.25;
-  }}
-`.replace(/\$\{{MAX_TRAIL\}}/g, String(MAX_TRAIL));
-
-// ─── Material & Uniforms ─────────────────────────────────────────────────────
-const baseColor  = new THREE.Color(CFG.color);
-const trailBuf   = Array.from({{ length: MAX_TRAIL }}, () => new THREE.Vector2(0.5, 0.5));
-
-const material = new THREE.ShaderMaterial({{
-  uniforms: {{
-    iTime:       {{ value: 0 }},
-    iResolution: {{ value: new THREE.Vector3(1, 1, 1) }},
-    iMouse:      {{ value: new THREE.Vector2(0.5, 0.5) }},
-    iPrevMouse:  {{ value: trailBuf.map(v => v.clone()) }},
-    iOpacity:    {{ value: 1.0 }},
-    iScale:      {{ value: 1.0 }},
-    iBaseColor:  {{ value: new THREE.Vector3(baseColor.r, baseColor.g, baseColor.b) }},
-    iBrightness: {{ value: CFG.brightness }},
-  }},
-  vertexShader,
-  fragmentShader,
-  transparent: true,
-  depthTest:   false,
-  depthWrite:  false,
-}});
-
-scene.add(new THREE.Mesh(geometry, material));
-
-// ─── Post-Processing ─────────────────────────────────────────────────────────
-const composer  = new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene, camera));
-
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(1, 1),
-  CFG.bloomStrength, CFG.bloomRadius, CFG.bloomThreshold
-);
-composer.addPass(bloomPass);
-
-const filmPass = new ShaderPass({{
-  uniforms: {{
-    tDiffuse:  {{ value: null }},
-    iTime:     {{ value: 0 }},
-    intensity: {{ value: CFG.grainIntensity }},
-  }},
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {{ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }}
-  `,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    uniform float iTime;
-    uniform float intensity;
-    varying vec2 vUv;
-    float hash1(float n) {{ return fract(sin(n) * 43758.5453); }}
-    void main() {{
-      vec4 c = texture2D(tDiffuse, vUv);
-      float n = hash1(vUv.x * 1000.0 + vUv.y * 2000.0 + iTime) * 2.0 - 1.0;
-      c.rgb += n * intensity * c.rgb;
-      gl_FragColor = c;
-    }}
-  `,
-}});
-composer.addPass(filmPass);
-
-// ─── Resize ──────────────────────────────────────────────────────────────────
-function resize() {{
-  const w = parentWin.innerWidth, h = parentWin.innerHeight;
-  // Conditional pixel ratio: retina screens render at 0.75× to halve GPU work.
-  // DPR ≤ 1 (standard monitor) stays at native to avoid blurriness.
-  renderer.setPixelRatio(window.devicePixelRatio > 1 ? 0.75 : 1.0);
-  renderer.setSize(w, h, false);
-  composer.setSize(w, h);
-  material.uniforms.iResolution.value.set(w, h, 1);
-  material.uniforms.iScale.value = Math.max(0.5, Math.min(2.0, Math.min(w, h) / 600));
-  bloomPass.setSize(w, h);
-}}
-resize();
-parentWin.addEventListener('resize', resize, {{ passive: true }});
-
-// ─── Mouse Tracking ──────────────────────────────────────────────────────────
-let mouseX = 0.5, mouseY = 0.5;
-let smoothX = 0.5, smoothY = 0.5;
-let headIdx = 0;
-let lastMoveTime = performance.now();
-let pointerActive = false;
-let fadeOpacity = 1.0;
-let running = false;
-let rafId = null;
-
-function onPointerMove(e) {{
-  const w = parentWin.innerWidth, h = parentWin.innerHeight;
-  mouseX = Math.max(0, Math.min(1, e.clientX / w));
-  mouseY = Math.max(0, Math.min(1, 1.0 - e.clientY / h));
-  pointerActive = true;
-  lastMoveTime = performance.now();
-  if (!running) startLoop();
-}}
-
-// Use window.top.document for truly global tracking — covers all Streamlit
-// iframes and nested components, not just the immediate parent document.
-window.top.document.addEventListener('mousemove', onPointerMove, {{ passive: true }});
-window.top.document.addEventListener('pointerleave', () => {{ pointerActive = false; }}, {{ passive: true }});
-
-// ─── Animation Loop ──────────────────────────────────────────────────────────
-const startTime = performance.now();
-
-function startLoop() {{
-  running = true;
-  rafId = requestAnimationFrame(animate);
-}}
-
-function animate() {{
-  const now     = performance.now();
-  const elapsed = (now - startTime) / 1000;
-
-  if (pointerActive) {{
-    smoothX += (mouseX - smoothX) * (1.0 - CFG.inertia);
-    smoothY += (mouseY - smoothY) * (1.0 - CFG.inertia);
-    fadeOpacity = 1.0;
-  }} else {{
-    const idle = now - lastMoveTime;
-    if (idle > CFG.fadeDelayMs) {{
-      const k = Math.min(1, (idle - CFG.fadeDelayMs) / CFG.fadeDurationMs);
-      fadeOpacity = Math.max(0, 1.0 - k);
-    }}
-  }}
-
-  // Advance circular trail buffer.
-  headIdx = (headIdx + 1) % MAX_TRAIL;
-  trailBuf[headIdx].set(smoothX, smoothY);
-  material.uniforms.iMouse.value.set(smoothX, smoothY);
-
-  const arr = material.uniforms.iPrevMouse.value;
-  for (let i = 0; i < MAX_TRAIL; i++) {{
-    arr[i].copy(trailBuf[(headIdx - i + MAX_TRAIL) % MAX_TRAIL]);
-  }}
-
-  material.uniforms.iTime.value      = elapsed;
-  material.uniforms.iOpacity.value   = fadeOpacity;
-  if (filmPass.uniforms.iTime) filmPass.uniforms.iTime.value = elapsed;
-
-  composer.render();
-
-  if (!pointerActive && fadeOpacity <= 0.001) {{
-    running = false; rafId = null; return;
-  }}
-  rafId = requestAnimationFrame(animate);
-}}
-
-startLoop();
-</script>
-</body>
-</html>
-"""
-    # height=0 → creates an invisible 0px iframe; the canvas is injected into
-    # the parent Streamlit page at fixed position, not constrained to iframe.
-    components.html(cursor_html, height=0, scrolling=False)
 
 
 # ---------------------------------------------------------------------------
@@ -463,6 +83,79 @@ def check_backend_health() -> bool:
         return resp.status_code == 200
     except Exception:
         return False
+
+
+def block_ip_request(ip_address: str) -> bool:
+    """
+    Send a block request to the backend for the specified IP.
+
+    Returns:
+        True on successful block, else False.
+    """
+    try:
+        response = requests.post(BLOCK_ENDPOINT, json={"ip_address": ip_address}, timeout=2)
+        return response.status_code == 200
+    except Exception as e:
+        st.error(f"Failed to communicate with block endpoint: {e}")
+        return False
+
+
+def unblock_ip_request(ip_address: str) -> bool:
+    """
+    Send an unblock request to the backend for the specified IP.
+
+    Returns:
+        True on successful unblock, else False.
+    """
+    try:
+        response = requests.post(UNBLOCK_ENDPOINT, json={"ip_address": ip_address}, timeout=2)
+        return response.status_code == 200
+    except Exception as e:
+        st.error(f"Failed to communicate with unblock endpoint: {e}")
+        return False
+
+
+def fetch_blacklist() -> List[str]:
+    """
+    Fetch the list of currently blacklisted IPs from the backend.
+    """
+    try:
+        response = requests.get(BLACKLIST_ENDPOINT, timeout=2)
+        response.raise_for_status()
+        return response.json()
+    except Exception:
+        return []
+
+
+def triage_threat_request(flow_id: str, action: str) -> bool:
+    """
+    Send a triage request to the backend.
+
+    Returns:
+        True on successful triage, else False.
+    """
+    try:
+        response = requests.post(
+            TRIAGE_ENDPOINT, 
+            json={"flow_id": flow_id, "action": action}, 
+            timeout=2
+        )
+        return response.status_code == 200
+    except Exception as e:
+        st.error(f"Failed to triage threat: {e}")
+        return False
+
+
+def get_report_download():
+    """Download the forensic CSV report from the backend."""
+    try:
+        response = requests.get(REPORT_ENDPOINT, timeout=5)
+        if response.status_code == 200:
+            return response.content
+        return None
+    except Exception as e:
+        st.error(f"Report fetch failed: {e}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -594,14 +287,13 @@ _PALETTE: Dict[str, str] = {
     "Botnet":      "#FF3864",
 }
 _LINE_COLOR: str = "#B19EEF"
-_PLOTLY_CONFIG: Dict = {"displayModeBar": False}
+_PLOTLY_CONFIG: Dict = {"displayModeBar": False, "staticPlot": True}
 _PLOTLY_DARK: Dict = {
     "template":        "plotly_dark",
     "paper_bgcolor":   "rgba(0,0,0,0)",
     "plot_bgcolor":    "rgba(0,0,0,0)",
     "font":            {"color": "#E0E0FF", "family": "JetBrains Mono, Fira Code, monospace"},
     "margin":          {"l": 12, "r": 12, "t": 32, "b": 12},
-    "transition":      {"duration": 0},  # Disable Plotly transition animations.
 }
 
 
@@ -697,6 +389,103 @@ def render_threat_donut(df: pd.DataFrame) -> None:
     st.plotly_chart(fig, use_container_width=True, config=_PLOTLY_CONFIG)
 
 
+def render_historical_bar_chart(df: pd.DataFrame) -> None:
+    """
+    Render a Plotly bar chart (Phase 6) aggregating the last 100 logs by threat type.
+    """
+    if df.empty:
+        return
+
+    # Aggregate by prediction_class
+    counts = df["prediction_class"].value_counts().reset_index()
+    counts.columns = ["Threat Type", "Count"]
+
+    fig = go.Figure(
+        go.Bar(
+            x=counts["Threat Type"],
+            y=counts["Count"],
+            marker={
+                "color": [_PALETTE.get(t, "#888") for t in counts["Threat Type"]],
+                "line": {"color": "#B19EEF", "width": 1}
+            },
+            hovertemplate="<b>%{x}</b><br>Total: %{y}<extra></extra>"
+        )
+    )
+
+    fig.update_layout(
+        **_PLOTLY_DARK,
+        title={"text": "Historical Threat Aggregation (Last 100 Logs)", "font": {"size": 14, "color": "#B19EEF"}},
+        xaxis={"title": "Threat Type", "showgrid": False},
+        yaxis={"title": "Accumulated Hits", "showgrid": True, "gridcolor": "#2A2A3A"},
+        height=300,
+        margin={"l": 40, "r": 20, "t": 40, "b": 40},
+    )
+    st.plotly_chart(fig, use_container_width=True, config=_PLOTLY_CONFIG)
+
+
+def render_blacklist_sidebar() -> None:
+    """
+    Render a sidebar section (Phase 6) that lists all IPs in blacklist.json with an Unblock button.
+    """
+    st.sidebar.markdown(
+        """
+        <div style="border-top: 1px solid rgba(177, 158, 239, 0.2); margin: 1rem 0; padding-top: 1rem;">
+            <h3 style="color:#B19EEF; font-size:1rem; letter-spacing:0.05em;">� REPORTING</h3>
+        </div>
+        """, 
+        unsafe_allow_html=True
+    )
+    
+    report_data = get_report_download()
+    if report_data:
+        st.sidebar.download_button(
+            label="📄 Export Forensic Report",
+            data=report_data,
+            file_name=f"sentinel_forensic_report.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+    st.sidebar.markdown(
+        """
+        <div style="border-top: 1px solid rgba(177, 158, 239, 0.2); margin: 1rem 0; padding-top: 1rem;">
+            <h3 style="color:#B19EEF; font-size:1rem; letter-spacing:0.05em;">�🔔 NOTIFICATIONS</h3>
+        </div>
+        """, 
+        unsafe_allow_html=True
+    )
+    
+    st.sidebar.toggle(
+        "Enable High-Confidence Alerts", 
+        value=True, 
+        key="enable_hc_alerts",
+        help="Sends Discord/Telegram notifications for threats with >95% confidence."
+    )
+
+    st.sidebar.markdown(
+        """
+        <div style="border-top: 1px solid rgba(177, 158, 239, 0.2); margin: 1rem 0; padding-top: 1rem;">
+            <h3 style="color:#FF3864; font-size:1rem; letter-spacing:0.05em;">🛑 SYSTEM BLACKLIST</h3>
+        </div>
+        """, 
+        unsafe_allow_html=True
+    )
+    
+    blacklist = fetch_blacklist()
+    
+    if not blacklist:
+        st.sidebar.info("No IPs currently blocked.")
+        return
+
+    for ip in blacklist:
+        col1, col2 = st.sidebar.columns([3, 1])
+        col1.markdown(f"**{ip}**")
+        if col2.button("🔓", key=f"unblock_{ip}"):
+            if unblock_ip_request(ip):
+                st.toast(f"Unlocked {ip}", icon="🔓")
+                st.rerun()
+
+
 # ---------------------------------------------------------------------------
 # Live Data Fragment — polls backend and re-renders every 2s
 # ---------------------------------------------------------------------------
@@ -734,6 +523,9 @@ def live_data_panel() -> None:
     rows: List[Dict] = []
     for f in flows:
         analysis: Dict = f.get("analysis", {})
+        # Phase 8: Filter out false positives from metrics/charts if possible
+        # However, threat_log contains what was processed at that time.
+        # We will assume the backend's threat_log remains a 'live stream'.
         rows.append({
             "flow_id":          f.get("flow_id", ""),
             "timestamp":        f.get("timestamp", ""),
@@ -743,6 +535,8 @@ def live_data_panel() -> None:
             "prediction_class": analysis.get("prediction_class", "Unknown"),
             "confidence_score": analysis.get("confidence_score", 0.0),
             "is_threat":        analysis.get("is_threat", False),
+            "origin_country":   f"{analysis.get('origin_flag', '🌍')} {analysis.get('origin_country', 'Unknown')}",
+            "top_shap":         analysis.get("top_shap_features", {}),
         })
 
     df: pd.DataFrame = pd.DataFrame(rows)
@@ -758,42 +552,125 @@ def live_data_panel() -> None:
     with right_col:
         render_threat_donut(df)
 
+    # ── Phase 6: Historical Analytics Row ──────────────────────────────────
+    render_historical_bar_chart(df)
+
     # ── Step 3.5: Live Threat Feed ──────────────────────────────────────────
     # Cap to MAX_VISIBLE_ALERTS rows so the React table never renders 1,000
     # records every ~2 seconds — the primary cause of the reported UI lag.
     threats_df: pd.DataFrame = df[df["is_threat"] == True].copy()
 
+    # Apply Neon Thread styling
+    st.markdown('<div class="neon-thread-header"></div>', unsafe_allow_html=True)
     st.subheader("🚨 Live Threat Feed")
 
     if threats_df.empty:
         st.success("All clear — no active threats detected.", icon="✅")
     else:
         display_cols: List[str] = [
-            "timestamp", "src_ip", "dest_ip", "protocol",
+            "timestamp", "src_ip", "origin_country", "dest_ip", "protocol",
             "prediction_class", "confidence_score",
         ]
         available_cols: List[str] = [c for c in display_cols if c in threats_df.columns]
+        
+        # Add column for Action button
+        threats_df["Action"] = "Block IP"
+
         display_df = (
-            threats_df[available_cols]
+            threats_df[available_cols + ["Action"]]
             .sort_values("timestamp", ascending=False)
             .head(MAX_VISIBLE_ALERTS)
             .reset_index(drop=True)
         )
-        st.dataframe(
+        
+        event = st.dataframe(
             display_df,
             use_container_width=True,
             hide_index=True,
             height=350,
+            on_select="rerun", # Ensure selection is captured for the action
+            selection_mode="single_row",
             column_config={
                 "timestamp":        st.column_config.TextColumn("Time",            width="medium"),
                 "src_ip":           st.column_config.TextColumn("Source IP",       width="small"),
+                "origin_country":   st.column_config.TextColumn("Origin",          width="small"),
                 "dest_ip":          st.column_config.TextColumn("Dest IP",         width="small"),
                 "protocol":         st.column_config.TextColumn("Proto",           width="small"),
                 "prediction_class": st.column_config.TextColumn("Threat Type",     width="small"),
                 "confidence_score": st.column_config.NumberColumn(
                     "Confidence", format="%.2f", width="small"
                 ),
+                "Action": st.column_config.LinkColumn(
+                    "Action",
+                    help="Click the IP address in the Source IP column to select, then click Block.",
+                    width="small"
+                )
             },
+        )
+
+        # Active Defense / Phase 8 Forensic Side-Panel & Triage
+        selected_rows = event.selection.get("rows", [])
+        if selected_rows:
+            idx = selected_rows[0]
+            row = display_df.iloc[idx]
+            ip_to_block = row["src_ip"]
+            flow_id = row["flow_id"]
+            
+            # Forensic Explorer Sidebar
+            with st.sidebar:
+                st.markdown(
+                    """
+                    <div style="border-top: 2px solid #B19EEF; margin: 1.5rem 0; padding-top: 1rem;">
+                        <h2 style="color:#B19EEF; font-size:1.2rem;">🔍 FORENSIC DRILL-DOWN</h2>
+                    </div>
+                    """, 
+                    unsafe_allow_html=True
+                )
+                
+                # SHAP Explanation in Plain English
+                shap_data = row["top_shap"]
+                if shap_data:
+                    st.markdown("**Core Evidence (AI Reasoning):**")
+                    top_feature = list(shap_data.keys())[0]
+                    st.info(f"The primary driver for this detection was the **{top_feature.replace('_', ' ')}** metric.")
+                    
+                    st.markdown("**Top Indicators:**")
+                    for feature, value in shap_data.items():
+                        st.write(f"- {feature.replace('_', ' ').title()}: `{value:+.4f}`")
+                
+                st.markdown("---")
+                # Triage Actions
+                col_v, col_fp = st.columns(2)
+                if col_v.button("✅ Validate", use_container_width=True):
+                    if triage_threat_request(flow_id, "validate"):
+                        st.toast("Threat validated for investigation.", icon="🛡️")
+                        st.rerun()
+                if col_fp.button("❌ False Positive", use_container_width=True):
+                    if triage_threat_request(flow_id, "false_positive"):
+                        st.toast("Marked as False Positive. Logged for retraining.", icon="♻️")
+                        st.rerun()
+
+                st.markdown("---")
+                # Blocking Action
+                if st.button(f"☣️ CONFIRM BLOCK: {ip_to_block}", type="primary", use_container_width=True):
+                    if block_ip_request(ip_to_block):
+                        st.toast(f"IP {ip_to_block} successfully blacklisted!", icon="🛡️")
+                        st.rerun()
+
+        st.markdown(
+            """
+            <style>
+            @keyframes border-pulse {
+                0% { box-shadow: 0 0 5px rgba(255, 56, 100, 0.1); border-color: rgba(255, 56, 100, 0.3); }
+                50% { box-shadow: 0 0 15px rgba(255, 56, 100, 0.5); border-color: rgba(255, 56, 100, 1.0); }
+                100% { box-shadow: 0 0 5px rgba(255, 56, 100, 0.1); border-color: rgba(255, 56, 100, 0.3); }
+            }
+            [data-testid="stDataFrame"] {
+                animation: border-pulse 1.5s infinite !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True
         )
 
 
@@ -807,13 +684,10 @@ def main() -> None:
     Main dashboard entrypoint.
 
     Architecture:
-      - set_page_config, global CSS, header, and GhostCursor are rendered ONCE.
+      - set_page_config and static style blocks represent the UI framework.
       - live_data_panel() is a @st.fragment that re-runs every 2 seconds
-        independently — the outer page does NOT re-render on each data tick.
-      - GhostCursor injection is gated by st.session_state so the Three.js
-        context is created exactly once per browser session, not per rerun.
+        independently, refreshing charts and data tables without page layout thrashing.
     """
-    # ── Page Configuration (must be first Streamlit call) ────────────────────
     st.set_page_config(
         page_title="Sentinel AI SOC",
         page_icon="⬡",
@@ -821,62 +695,89 @@ def main() -> None:
         initial_sidebar_state="collapsed",
     )
 
-    # ── Global Page Style — gated so it injects exactly once per session ─────
-    # Immediately after set_page_config so it is the first rendered element
-    # and is never unmounted by fragment refreshes or page reruns.
-    if "global_css_injected" not in st.session_state:
+    if "global_css_v5" not in st.session_state:
         st.markdown(
             """
             <style>
-            /* ── Streamlit chrome ──────────────────────────────────────────── */
-            #MainMenu, footer, header { visibility: hidden; }
-            .block-container { padding-top: 1rem; padding-bottom: 1rem; }
+            /* Sentinel Premium UI - Deep Background */
+            .stApp {
+                background: radial-gradient(circle at 50% 50%, #1a1a2e 0%, #050508 100%) !important;
+                background-attachment: fixed !important;
+                font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace !important;
+                color: #FFFFFF !important;
+            }
 
-            /* ── Global font ────────────────────────────────────────────────── */
-            html, body, [class*="css"] { font-family: 'JetBrains Mono', 'Fira Code', monospace; }
+            /* Cyber Texture - Scanline Overlay */
+            .stApp::before {
+                content: " ";
+                display: block;
+                position: fixed;
+                top: 0; left: 0; bottom: 0; right: 0;
+                background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%), 
+                            linear-gradient(90deg, rgba(255, 0, 0, 0.02), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.02));
+                z-index: 9999;
+                background-size: 100% 2px, 3px 100%;
+                pointer-events: none;
+                opacity: 0.03;
+            }
 
-            /* ── Purple accent ──────────────────────────────────────────────── */
+            /* Premium Glass Cards */
+            [data-testid="stMetric"], 
+            [data-testid="stPlotlyChart"], 
+            [data-testid="stDataFrame"] {
+                background: rgba(10, 10, 15, 0.7) !important;
+                backdrop-filter: blur(10px);
+                border: 1px solid rgba(177, 158, 239, 0.15) !important;
+                border-radius: 12px !important;
+                box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8) !important;
+                padding: 1.2rem !important;
+                transition: transform 0.3s ease, border-color 0.3s ease;
+            }
+
+            [data-testid="stMetric"]:hover, 
+            [data-testid="stPlotlyChart"]:hover {
+                border-color: rgba(177, 158, 239, 0.4) !important;
+                transform: translateY(-2px);
+            }
+
+            /* The "Neon Thread" for Live Threat Feed */
+            .neon-thread-header {
+                border-top: 2px solid;
+                border-image: linear-gradient(90deg, transparent, #B19EEF, transparent) 1;
+                padding-top: 1rem;
+                margin-top: 2rem;
+            }
+
+            div[data-testid="stMetricLabel"], 
+            div[data-testid="stMetricValue"], 
+            h1, h2, h3, p {
+                color: #E0E0FF !important;
+                text-shadow: 0 0 10px rgba(177, 158, 239, 0.2);
+            }
+
             div[data-testid="stMetricValue"] {
                 color: #B19EEF !important;
-                font-size: 1.5rem !important;
+                font-weight: 800 !important;
             }
 
-            /* ── Text readability over smoke background ─────────────────────── */
-            /* Hard shadow punches text off the WebGL layer beneath it.          */
-            div[data-testid="stMetricValue"],
-            div[data-testid="stMetricLabel"],
-            h1, h2, h3, p, li,
-            .stMarkdown p {
-                text-shadow: 0px 0px 8px rgba(0, 0, 0, 0.85) !important;
+            /* Customizing the Dataframe for the Theme */
+            [data-testid="stDataFrame"] {
+                border-radius: 12px !important;
+                overflow: hidden;
             }
 
-            /* ── Definitive z-index sandwich ────────────────────────────────── */
-            /* canvas injected by JS sits at z-index:-100 (absolute floor).      */
-            /* Every Streamlit container at z-index:1 ensures text is always on  */
-            /* top of and readable against the smoke effect.                      */
-            .stApp, .stAppViewContainer, .stMain, .stMainBlockContainer,
-            [data-testid="stAppViewBlockContainer"],
-            [data-testid="stAppViewContainer"] {
-                position: relative !important;
-                z-index: 1 !important;
-            }
+            [data-testid="stStatusWidget"] { visibility: hidden !important; }
             </style>
             """,
-            unsafe_allow_html=True,
+            unsafe_allow_html=True
         )
-        st.session_state["global_css_injected"] = True
-
-
-    # ── Ghost Cursor — injected ONCE per session via session_state gate ──────
-    # Without this gate, every st.rerun() (including fragment ticks) would
-    # re-call components.html(), destroying and recreating the WebGL context
-    # and causing the visible flicker and lag the user reported.
-    if "ghost_cursor_injected" not in st.session_state:
-        inject_ghost_cursor()
-        st.session_state["ghost_cursor_injected"] = True
+        st.session_state["global_css_v5"] = True
 
     # ── Static Header (renders once, stays frozen between fragment ticks) ────
     render_header()
+
+    # ── Phase 6: Blacklist Sidebar ───────────────────────────────────────────
+    render_blacklist_sidebar()
 
     # ── Live Data Panel (fragment — self-refreshing, isolated subtree) ───────
     live_data_panel()

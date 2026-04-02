@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  # 🧠 1. Sentinel Backend (FastAPI, SQLite, ML Engine)
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: sentinel-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    environment:
+      - PORT=8000
+      - PYTHONUNBUFFERED=1
+    restart: always
+
+  # 🛡️ 2. Sentinel SOC Dashboard (Streamlit UI)
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: sentinel-dashboard
+    ports:
+      - "8501:8501"
+    depends_on:
+      - backend
+    environment:
+      - SIMULATOR_URL=http://backend:8000
+      - BACKEND_URL=http://backend:8000
+    restart: always
+
+  # ☣️ 3. Threat Simulator (Edge Node)
+  simulator:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.simulator
+    container_name: sentinel-simulator
+    depends_on:
+      - backend
+    environment:
+      - SIMULATOR_ENDPOINT=http://backend:8000/api/v1/predict
+      - SIMULATOR_BLACKLIST_URL=http://backend:8000/api/v1/blacklist
+      - PYTHONUNBUFFERED=1
+    restart: on-failure
