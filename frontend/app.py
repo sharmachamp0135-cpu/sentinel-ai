@@ -418,7 +418,6 @@ def render_historical_bar_chart(df: pd.DataFrame) -> None:
         xaxis={"title": "Threat Type", "showgrid": False},
         yaxis={"title": "Accumulated Hits", "showgrid": True, "gridcolor": "#2A2A3A"},
         height=300,
-        margin={"l": 40, "r": 20, "t": 40, "b": 40},
     )
     st.plotly_chart(fig, use_container_width=True, config=_PLOTLY_CONFIG)
 
@@ -589,7 +588,7 @@ def live_data_panel() -> None:
             hide_index=True,
             height=350,
             on_select="rerun", # Ensure selection is captured for the action
-            selection_mode="single_row",
+            selection_mode="single-row",
             column_config={
                 "timestamp":        st.column_config.TextColumn("Time",            width="medium"),
                 "src_ip":           st.column_config.TextColumn("Source IP",       width="small"),
