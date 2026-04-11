@@ -157,28 +157,10 @@ export function generatePacket() {
 
 export async function sendPacket(packet) {
   try {
-    // 1. Adapter: Map simulator fields to exactly what the FastAPI brain expects
-    const payload = {
-      Source_IP: packet.src_ip,
-      Flow_Duration: packet.features.flow_duration,
-      Flow_Bytes_s: packet.features.flow_bytes_per_sec,
-      Flow_Packets_s: packet.features.flow_packets_per_sec,
-      Total_Fwd_Packets: packet.features.total_fwd_packets,
-      Total_Length_of_Fwd_Packets: packet.features.total_length_fwd_packets,
-      Fwd_Packet_Length_Max: packet.features.fwd_packet_length_max,
-      Fwd_Packet_Length_Min: packet.features.fwd_packet_length_min,
-      Fwd_Packet_Length_Mean: packet.features.fwd_packet_length_mean,
-      Total_Backward_Packets: packet.features.total_bwd_packets,
-      Total_Length_of_Bwd_Packets: packet.features.total_length_bwd_packets,
-      Bwd_Packet_Length_Max: packet.features.bwd_packet_length_max,
-      Bwd_Packet_Length_Min: packet.features.bwd_packet_length_min,
-      Bwd_Packet_Length_Mean: packet.features.bwd_packet_length_mean
-    };
-
     const res = await fetch('/api/v1/predict', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(packet),
     });
 
     if (!res.ok) {
