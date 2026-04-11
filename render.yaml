@@ -9,15 +9,3 @@ services:
     envVars:
       - key: PORT
         value: 8000
-
-  # The Background Traffic Simulator
-  - type: worker
-    name: sentinel-simulator
-    env: docker
-    dockerfilePath: ./backend/Dockerfile.simulator
-    plan: free
-    envVars:
-      - key: SIMULATOR_ENDPOINT
-        value: http://sentinel-api:8000/api/v1/predict
-      - key: SIMULATOR_BLACKLIST_URL
-        value: http://sentinel-api:8000/api/v1/blacklist
