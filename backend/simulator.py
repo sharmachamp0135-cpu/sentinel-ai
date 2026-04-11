@@ -6,6 +6,7 @@ Reads the CICIDS2017 mock dataset row-by-row and packages each row into
 the strict JSON API contract defined in docs/ARCHITECTURE.md.
 """
 
+import os
 import itertools
 import json
 import random
@@ -122,11 +123,17 @@ class TrafficSimulator:
 
     def _is_ip_blacklisted(self, ip: str) -> bool:
         """
-        Check if an IP address is present in the local blacklist.json file.
-
-        Returns:
-            True if the IP is blacklisted, else False.
+        Check if an IP address is present in the blacklist. 
+        Calls the backend API if configured, else checks local file.
         """
+        try:
+            blacklist_url = os.getenv("SIMULATOR_BLACKLIST_URL", "http://localhost:8000/api/v1/blacklist")
+            response = requests.get(blacklist_url, timeout=2)
+            if response.status_code == 200:
+                return ip in response.json()
+        except requests.exceptions.RequestException:
+            pass # Fall back to local file if API is unreachable
+        
         try:
             if not BLACKLIST_PATH.exists():
                 return False
@@ -254,7 +261,7 @@ if __name__ == "__main__":
         print(f"[FATAL] Failed to initialise simulator: {e}")
         exit(1)
 
-    API_URL = "http://localhost:8000/api/v1/predict"
+    API_URL = os.getenv("SIMULATOR_ENDPOINT", "http://localhost:8000/api/v1/predict")
     print(f"[INFO] Streaming live traffic to {API_URL} ...\n")
 
     generator = simulator.stream_payloads()
