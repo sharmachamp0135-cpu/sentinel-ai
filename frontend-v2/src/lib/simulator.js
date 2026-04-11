@@ -174,9 +174,9 @@ export async function sendPacket(packet) {
     return {
       status: data.status,
       analysis: {
-        is_threat: data.is_threat,
-        threat_type: data.threat_type,
-        confidence_score: 0.95 // Model doesn't expose confidence yet, static proxy
+        is_threat: data.analysis.is_threat,
+        threat_type: data.analysis.prediction_class,
+        confidence_score: data.analysis.confidence_score
       }
     };
   } catch (err) {
