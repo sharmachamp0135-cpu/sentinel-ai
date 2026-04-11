@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "https://sentinel-api-6b8s.onrender.com/api/$1"
+    }
+  ]
+}

@@ -247,7 +247,7 @@ export default function App() {
               </span>
               <span className="text-white/40">
                 — Ensure FastAPI is running on{' '}
-                <code className="text-cyber-blue/60">http://127.0.0.1:8000</code>
+                <code className="text-cyber-blue/60">https://sentinel-api-6b8s.onrender.com</code>
               </span>
             </div>
           )}
