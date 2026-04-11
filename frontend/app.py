@@ -230,8 +230,10 @@ def render_backend_offline_warning() -> None:
     Provides the exact command the user needs to start the server.
     """
     st.warning(
-        "⚠️ **Backend Offline** — The Sentinel AI FastAPI server is not reachable.\n\n"
-        "Start it with:\n```\nuvicorn backend.main:app --reload\n```",
+        f"⚠️ **Backend Offline** — Ensure the FastAPI server is running and accessible at `{BACKEND_URL}`.\n\n"
+        "**Local Development:**\n```\nuvicorn backend.main:app --reload\n```\n\n"
+        "**Cloud Deployment (Vercel):**\n"
+        "Add a `BACKEND_URL` Environment Variable in your Vercel Project Settings pointing to your live backend (e.g., Render/Railway).",
         icon="🔌",
     )
 
