@@ -10,6 +10,7 @@ RULES compliance:
   - Error handling: backend unreachable → st.warning, not crash.
 """
 
+import os
 from typing import Dict, List, Optional
 
 import pandas as pd
@@ -21,7 +22,7 @@ import streamlit as st
 # Constants
 # ---------------------------------------------------------------------------
 
-BACKEND_URL: str = "http://localhost:8000"
+BACKEND_URL: str = os.getenv("BACKEND_URL", "http://localhost:8000")
 LOGS_ENDPOINT: str = f"{BACKEND_URL}/api/v1/logs"
 BLOCK_ENDPOINT: str = f"{BACKEND_URL}/api/v1/block"
 UNBLOCK_ENDPOINT: str = f"{BACKEND_URL}/api/v1/unblock"
