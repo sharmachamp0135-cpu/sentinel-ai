@@ -1,14 +1,27 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import joblib
 import pandas as pd
 import requests
+import uuid
+import time
+from collections import deque
 
 # --- CONFIGURATION ---
 # If you have a Discord Webhook, paste it here. Otherwise, it will just log to terminal.
 DISCORD_WEBHOOK_URL = "" 
 
 app = FastAPI(title="Sentinel AI Engine")
+
+# Add CORS Middleware to ensure the frontend can always connect
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 print("[*] Waking up Sentinel AI Brain...")
 try:
@@ -20,9 +33,14 @@ except FileNotFoundError:
 # In-memory blacklist for Active Defense
 blacklist = set()
 
+# Live feed buffer for the React Dashboard
+live_feed_buffer = deque(maxlen=200)
+
 class TrafficFlow(BaseModel):
-    # Added a mock IP address field so we know WHO to block
-    Source_IP: str = "192.168.1.100" 
+    # Added mock IP address fields so we know WHO to block
+    Source_IP: str = "192.168.1.100"
+    Dest_IP: str = "8.8.8.8"
+    Protocol: str = "TCP"
     Flow_Duration: float
     Flow_Bytes_s: float
     Flow_Packets_s: float
@@ -80,9 +98,51 @@ async def predict_threat(flow: TrafficFlow):
         blacklist.add(flow.Source_IP) # Add to blacklist
         send_alert(prediction, flow.Source_IP) # Fire the pager
 
-    return {
+    response_payload = {
         "status": "success",
         "is_threat": is_threat,
         "threat_type": prediction,
-        "action": "blacklisted" if is_threat else "allowed"
+        "action": "blacklisted" if is_threat else "allowed",
+        "confidence_score": 0.95
     }
+
+    # Append to live buffer for the dashboard
+    log_entry = {
+        "id": str(uuid.uuid4()),
+        "timestamp": time.time() * 1000,
+        "src_ip": flow.Source_IP,
+        "dest_ip": flow.Dest_IP,
+        "protocol": flow.Protocol,
+        "analysis": {
+            "is_threat": is_threat,
+            "threat_type": prediction,
+            "confidence_score": 0.95
+        }
+    }
+    live_feed_buffer.append(log_entry)
+
+    return response_payload
+
+# --- NEW ENDPOINTS FOR DASHBOARD ---
+
+@app.get("/api/v1/live_feed")
+async def get_live_feed():
+    # Return the logs newest first
+    return list(reversed(live_feed_buffer))
+
+@app.get("/api/v1/logs")
+async def get_logs():
+    # Used as a health-check by the React dashboard
+    return {"status": "online"}
+
+@app.get("/api/v1/blacklist")
+async def get_blacklist():
+    return list(blacklist)
+
+class BlockRequest(BaseModel):
+    ip_address: str
+
+@app.post("/api/v1/block")
+async def block_ip(req: BlockRequest):
+    blacklist.add(req.ip_address)
+    return {"status": "success", "message": f"{req.ip_address} has been blacklisted"}
